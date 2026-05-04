@@ -252,17 +252,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) View() string {
 	var b strings.Builder
-	title := titleStyle.Render("deployctl") + " " + mutedStyle.Render(m.root)
+	title := titleStyle.Render(truncate("deployctl", m.width))
+	root := mutedStyle.Render(truncate(m.root, remainingWidth(m.width, lipgloss.Width("deployctl "))))
 	b.WriteString(title)
+	b.WriteString(" ")
+	b.WriteString(root)
 	b.WriteString("\n")
 
 	if m.searching || m.searchQuery != "" {
-		b.WriteString(searchStyle.Render(m.searchPrompt()))
+		b.WriteString(searchStyle.Render(truncate(m.searchPrompt(), m.width)))
 		b.WriteString("\n")
 	}
 
 	if m.loading {
-		b.WriteString(statusStyle.Render(m.message))
+		b.WriteString(statusStyle.Render(truncate(m.message, m.width)))
 		b.WriteString("\n\n")
 		b.WriteString(m.renderShortcutFooter())
 		return b.String()
@@ -271,11 +274,11 @@ func (m Model) View() string {
 	b.WriteString(m.renderTable())
 	b.WriteString("\n")
 	if m.message != "" {
-		b.WriteString(statusStyle.Render(m.message))
+		b.WriteString(statusStyle.Render(truncate(m.message, m.width)))
 		b.WriteString("\n")
 	}
 	if detail := m.currentDetail(); detail != "" {
-		b.WriteString(errorStyle.Render(detail))
+		b.WriteString(errorStyle.Render(truncate(detail, m.width)))
 		b.WriteString("\n")
 	}
 	b.WriteString(m.renderShortcutFooter())
@@ -284,7 +287,7 @@ func (m Model) View() string {
 
 func (m Model) renderTable() string {
 	widths := m.columnWidths()
-	headers := []string{"Project", "Git status", "Current version", "Bump", "Next version", "Deploy type", "Environment", "Pipeline"}
+	headers := []string{"Project", "Git", "Current", "Bump", "Next", "Deploy", "Env", "CI"}
 
 	var b strings.Builder
 	for col, header := range headers {
@@ -344,11 +347,11 @@ func (m Model) rowValues(row Row) []string {
 }
 
 func (m Model) currentRow() (Row, bool) {
-	visible := m.visibleRows()
-	if len(visible) == 0 || m.cursor < 0 || m.cursor >= len(visible) {
+	filtered := m.filteredRowIndices()
+	if len(filtered) == 0 || m.cursor < 0 || m.cursor >= len(filtered) {
 		return Row{}, false
 	}
-	return m.rows[visible[m.cursor]], true
+	return m.rows[filtered[m.cursor]], true
 }
 
 func (m Model) searchPrompt() string {
@@ -554,7 +557,15 @@ func (m Model) renderShortcutFooter() string {
 			"Selection: choosing a folder selects or deselects every project nested under it",
 		)
 	}
-	return footerStyle.Render(strings.Join(lines, "\n"))
+	contentWidth := m.width
+	if contentWidth <= 0 {
+		contentWidth = 120
+	}
+	footerLines := make([]string, 0, len(lines))
+	for _, line := range lines {
+		footerLines = append(footerLines, truncate(line, contentWidth))
+	}
+	return footerStyle.Width(contentWidth).Render(strings.Join(footerLines, "\n"))
 }
 
 type selectionState int
@@ -749,11 +760,79 @@ func (m Model) columnWidths() []int {
 	if total <= 0 {
 		total = 120
 	}
-	widths := []int{36, 12, 17, 9, 14, 13, 12, 14}
-	if total < 110 {
-		widths = []int{28, 10, 15, 8, 13, 12, 12, 10}
+	if total < 80 {
+		total = 80
 	}
+
+	widths := []int{0, 12, 15, 9, 14, 13, 12, 12}
+	minFirst := m.targetFirstColumnWidth()
+	paddingAllowance := columnCount * 2
+	spare := total - paddingAllowance
+	for _, width := range widths[1:] {
+		spare -= width
+	}
+	if spare < minFirst {
+		reduction := minFirst - spare
+		shrinkable := []int{2, 4, 5, 6, 7, 1, 3}
+		minimums := map[int]int{
+			1: 9,
+			2: 9,
+			3: 7,
+			4: 10,
+			5: 10,
+			6: 9,
+			7: 9,
+		}
+		for reduction > 0 {
+			progress := false
+			for _, idx := range shrinkable {
+				if widths[idx] > minimums[idx] {
+					widths[idx]--
+					reduction--
+					progress = true
+					if reduction == 0 {
+						break
+					}
+				}
+			}
+			if !progress {
+				break
+			}
+		}
+		spare = total - paddingAllowance
+		for _, width := range widths[1:] {
+			spare -= width
+		}
+	}
+	if spare < minFirst {
+		spare = minFirst
+	}
+	widths[0] = spare
 	return widths
+}
+
+func (m Model) targetFirstColumnWidth() int {
+	longestName := 0
+	for _, project := range m.projects {
+		if width := lipgloss.Width(project.Name); width > longestName {
+			longestName = width
+		}
+	}
+	if longestName == 0 {
+		longestName = 18
+	}
+
+	// Include a small buffer for the selection marker and a little breathing room,
+	// but keep the column from growing much wider than the longest project name.
+	target := longestName + 6
+	maxTarget := longestName + 10
+	if target > maxTarget {
+		target = maxTarget
+	}
+	if target < 24 {
+		target = 24
+	}
+	return target
 }
 
 func (m Model) scanCmd() tea.Cmd {
@@ -819,6 +898,9 @@ func indent(depth int) string {
 }
 
 func truncate(value string, width int) string {
+	if width <= 0 {
+		return ""
+	}
 	if width <= 1 {
 		return value
 	}
@@ -827,6 +909,16 @@ func truncate(value string, width int) string {
 		return value
 	}
 	return string(runes[:width-1]) + "…"
+}
+
+func remainingWidth(total, used int) int {
+	if total <= 0 {
+		return 0
+	}
+	if used >= total {
+		return 0
+	}
+	return total - used
 }
 
 var (
