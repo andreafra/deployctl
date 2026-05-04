@@ -1,0 +1,36 @@
+# Binaries
+deployctl
+deployctl.exe
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test and coverage output
+coverage.out
+*.cover
+*.test
+
+# Go build cache artifacts
+*.o
+*.a
+
+# Editor and IDE files
+.idea/
+.vscode/
+*.code-workspace
+*.swp
+*.swo
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Local environment files
+.env
+.env.*
+local.env
+
+# Temporary logs
+*.log
